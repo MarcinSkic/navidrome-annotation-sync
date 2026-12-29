@@ -21,6 +21,8 @@ It is written for and tested with Navidrome 0.66.0. Install it on one server onl
 4. The first run starts 15 seconds later, and also each time you save the settings. It is a dry run: look for `planned, not written` in Navidrome's log.
 5. If the planned changes look right, back up both databases and turn the dry run off.
 
+To update, replace the file, rescan, and enable the plugin again: Navidrome turns a plugin off when its file changes. The settings are kept.
+
 ## Settings
 
 | Setting | Default | Meaning |
