@@ -1,0 +1,110 @@
+{
+  "$schema": "https://raw.githubusercontent.com/navidrome/navidrome/v0.66.0/plugins/manifest-schema.json",
+  "name": "Annotation Sync",
+  "author": "Marcin Skic",
+  "version": "0.1.0",
+  "description": "Two-way sync of ratings and favourites between two Navidrome servers; the newest change wins",
+  "website": "https://github.com/MarcinSkic/navidrome-annotation-sync",
+  "permissions": {
+    "http": {
+      "reason": "To read and write ratings and favourites on the two servers you enter",
+      "requiredHosts": ["*"]
+    },
+    "scheduler": {
+      "reason": "To run the sync on a schedule"
+    },
+    "taskqueue": {
+      "reason": "To sync account pairs one after another in the background",
+      "maxConcurrency": 1,
+      "maxTaskDuration": 1800
+    }
+  },
+  "config": {
+    "schema": {
+      "type": "object",
+      "properties": {
+        "localUrl": {
+          "type": "string",
+          "title": "Local server address",
+          "description": "This server, for example http://127.0.0.1:4533",
+          "pattern": "^https?://",
+          "default": "http://127.0.0.1:4533"
+        },
+        "cloudUrl": {
+          "type": "string",
+          "title": "Cloud server address",
+          "description": "The other server, for example https://music.example.com",
+          "pattern": "^https?://"
+        },
+        "pairs": {
+          "type": "array",
+          "title": "Account pairs",
+          "description": "Only the accounts listed here are synced. The passwords are stored in this server's database.",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "properties": {
+              "localUsername": { "type": "string", "title": "Local username", "minLength": 1 },
+              "localPassword": { "type": "string", "title": "Local password", "minLength": 1 },
+              "cloudUsername": { "type": "string", "title": "Cloud username", "minLength": 1 },
+              "cloudPassword": { "type": "string", "title": "Cloud password", "minLength": 1 }
+            },
+            "required": ["localUsername", "localPassword", "cloudUsername", "cloudPassword"]
+          }
+        },
+        "schedule": {
+          "type": "string",
+          "title": "Schedule (cron expression)",
+          "minLength": 1,
+          "default": "0 * * * *"
+        },
+        "dryRun": {
+          "type": "boolean",
+          "title": "Dry run: only log the planned changes, write nothing",
+          "default": true
+        },
+        "maxChanges": {
+          "type": "integer",
+          "title": "Most changes in one run",
+          "description": "If a run would change more than this, it writes nothing",
+          "minimum": 1,
+          "default": 200
+        },
+        "mergeReleases": {
+          "type": "boolean",
+          "title": "Share ratings and favourites between releases of the same recording",
+          "description": "Songs with the same MusicBrainz recording ID get the newest rating and favourite among them",
+          "default": true
+        }
+      },
+      "required": ["localUrl", "cloudUrl", "pairs"]
+    },
+    "uiSchema": {
+      "type": "VerticalLayout",
+      "elements": [
+        { "type": "Control", "scope": "#/properties/localUrl" },
+        { "type": "Control", "scope": "#/properties/cloudUrl" },
+        {
+          "type": "Control",
+          "scope": "#/properties/pairs",
+          "options": {
+            "elementLabelProp": "localUsername",
+            "detail": {
+              "type": "VerticalLayout",
+              "elements": [
+                { "type": "Control", "scope": "#/properties/localUsername" },
+                { "type": "Control", "scope": "#/properties/localPassword", "options": { "format": "password" } },
+                { "type": "Control", "scope": "#/properties/cloudUsername" },
+                { "type": "Control", "scope": "#/properties/cloudPassword", "options": { "format": "password" } }
+              ]
+            }
+          }
+        },
+        { "type": "Control", "scope": "#/properties/schedule" },
+        { "type": "Control", "scope": "#/properties/dryRun" },
+        { "type": "Control", "scope": "#/properties/maxChanges" },
+        { "type": "Control", "scope": "#/properties/mergeReleases" }
+      ]
+    }
+  }
+}
