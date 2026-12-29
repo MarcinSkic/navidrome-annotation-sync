@@ -44,6 +44,13 @@ pub enum Field {
 
 impl Field {
     pub const ALL: [Field; 2] = [Field::Rating, Field::Favourite];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Field::Rating => "rating",
+            Field::Favourite => "favourite",
+        }
+    }
 }
 
 /// A rating (0-5) or a favourite (0/1), and when it was last changed. 0 means unset or removed.

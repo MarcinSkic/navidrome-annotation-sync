@@ -16,8 +16,9 @@ pub enum Level {
 
 pub type Log<'a> = &'a dyn Fn(Level, String);
 
-/// How many planned changes are listed when there are too many to apply.
-const LISTED_OVER_LIMIT: usize = 50;
+/// How far apart the servers' clocks may be, and how far in the future a change may lie.
+const CLOCK_TOLERANCE_SECONDS: i128 = 120;
+const SECOND: i128 = 1_000_000_000;
 
 struct Library {
     local: Vec<Item>,
@@ -98,6 +99,8 @@ pub fn sync_pair(http: &dyn Http, log: Log, config: &Config, pair: &Pair) -> Res
         &pair.cloud_password,
     )?;
 
+    check_clocks(log, &local, &cloud)?;
+
     let mut libraries = Vec::new();
     for kind in Kind::ALL {
         let library = Library {
@@ -130,48 +133,56 @@ pub fn sync_pair(http: &dyn Http, log: Log, config: &Config, pair: &Pair) -> Res
         }
     }
 
+    let (local_clock, cloud_clock) = (local.clock(), cloud.clock());
+    let in_future = |side, stamped: Stamped| {
+        let clock = match side {
+            Side::Local => local_clock,
+            Side::Cloud => cloud_clock,
+        };
+        matches!((stamped.at, clock), (Some(at), Some(now)) if at > now + CLOCK_TOLERANCE_SECONDS * SECOND)
+    };
     let mut changes = Vec::new();
     for (kind, library, groups) in &libraries {
         for group in groups {
             for field in Field::ALL {
                 let values: Vec<_> = group.iter().map(|&member| library.item(member).get(field)).collect();
-                if let Some(decision) = decide(&values) {
-                    changes.push(Change {
-                        kind: *kind,
-                        field,
-                        library,
-                        group,
-                        decision,
-                    });
+                let Some(decision) = decide(&values) else { continue };
+                if let Some(position) = (0..group.len()).find(|&p| in_future(group[p].side, values[p])) {
+                    let item = library.item(group[position]);
+                    log(
+                        Level::Warn,
+                        format!(
+                            "skipped, its {} was changed in the future ({}); change it again to fix that: {} {} {:?}",
+                            field.name(),
+                            show_time(values[position]),
+                            group[position].side.name(),
+                            kind.name(),
+                            item.name,
+                        ),
+                    );
+                    continue;
                 }
+                changes.push(Change {
+                    kind: *kind,
+                    field,
+                    library,
+                    group,
+                    decision,
+                });
             }
         }
     }
 
     let planned: usize = changes.iter().map(|change| change.decision.targets.len()).sum();
-    let over_limit = planned > config.max_changes;
-    if config.dry_run || over_limit {
-        let listed = if over_limit { LISTED_OVER_LIMIT } else { usize::MAX };
-        let lines = changes
-            .iter()
-            .flat_map(|change| change.decision.targets.iter().map(|&target| change.describe(target)));
-        for line in lines.take(listed) {
-            log(Level::Info, format!("planned, not written: {line}"));
-        }
-    }
-    if over_limit {
-        let problem = format!(
-            "{planned} changes are over the limit of {}, nothing was written",
-            config.max_changes
-        );
-        // A dry run is for looking, so there it is not a failure.
-        return if config.dry_run {
-            Ok(format!("dry run: {problem}"))
-        } else {
-            Err(problem)
-        };
-    }
     if config.dry_run {
+        for change in &changes {
+            for &target in &change.decision.targets {
+                log(
+                    Level::Info,
+                    format!("planned, not written: {}", change.describe(target)),
+                );
+            }
+        }
         return Ok(format!("dry run: {planned} changes planned, nothing was written"));
     }
 
@@ -185,6 +196,27 @@ pub fn sync_pair(http: &dyn Http, log: Log, config: &Config, pair: &Pair) -> Res
             .map_err(|error| format!("stopped after {written} of {planned} changes: {error}"))?;
     }
     Ok(format!("{written} changes written, {skipped} left for the next run"))
+}
+
+/// The times on both servers can only be compared if their clocks agree.
+fn check_clocks(log: Log, local: &Client, cloud: &Client) -> Result<(), String> {
+    let (Some(local), Some(cloud)) = (local.clock(), cloud.clock()) else {
+        log(
+            Level::Warn,
+            "a server does not tell its time, so the clocks were not compared".into(),
+        );
+        return Ok(());
+    };
+    let apart = (local - cloud) / SECOND;
+    if apart.abs() <= CLOCK_TOLERANCE_SECONDS {
+        return Ok(());
+    }
+    Err(format!(
+        "the local server's clock is {} seconds {} the cloud server's, so there is no telling which change is newer; \
+         nothing was written",
+        apart.abs(),
+        if apart > 0 { "ahead of" } else { "behind" },
+    ))
 }
 
 /// If a server has ratings but no times at all, its API has most likely changed, and the times of the
@@ -201,13 +233,10 @@ fn check_times<'a>(side: Side, field: Field, items: impl Iterator<Item = &'a Ite
     if !without_time {
         return Ok(());
     }
-    let what = match field {
-        Field::Rating => "ratings",
-        Field::Favourite => "favourites",
-    };
     Err(format!(
-        "{} server: none of the {what} has a time, so there is no telling which change is newer",
-        side.name()
+        "{} server: none of the {}s has a time, so there is no telling which change is newer",
+        side.name(),
+        field.name(),
     ))
 }
 
