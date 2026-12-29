@@ -3,7 +3,6 @@
 use serde::Deserialize;
 
 pub const DEFAULT_SCHEDULE: &str = "0 * * * *";
-pub const DEFAULT_MAX_CHANGES: usize = 200;
 
 /// One account on the local server and its counterpart in the cloud.
 #[derive(Clone, Deserialize)]
@@ -28,7 +27,6 @@ pub struct Config {
     pub pairs: Vec<Pair>,
     pub schedule: String,
     pub dry_run: bool,
-    pub max_changes: usize,
     pub merge_releases: bool,
 }
 
@@ -70,19 +68,12 @@ impl Config {
             }
         }
 
-        let max_changes = match get("maxChanges") {
-            None => DEFAULT_MAX_CHANGES,
-            Some(value) => value
-                .parse()
-                .map_err(|_| "setting \"maxChanges\" is not a whole number".to_string())?,
-        };
         Ok(Self {
             local_url,
             cloud_url,
             pairs,
             schedule: get("schedule").unwrap_or_else(|| DEFAULT_SCHEDULE.into()),
             dry_run: boolean("dryRun", get("dryRun"), true)?,
-            max_changes,
             merge_releases: boolean("mergeReleases", get("mergeReleases"), true)?,
         })
     }
@@ -137,7 +128,6 @@ mod tests {
         let config = load(&[]).unwrap();
         assert!(config.dry_run);
         assert!(config.merge_releases);
-        assert_eq!(config.max_changes, 200);
         assert_eq!(config.schedule, "0 * * * *");
         assert_eq!(config.local_url, "http://127.0.0.1:4533");
         assert_eq!(config.cloud_url, "https://music.example.com/nd");
@@ -145,17 +135,15 @@ mod tests {
 
     #[test]
     fn reads_explicit_values() {
-        let config = load(&[("dryRun", "false"), ("maxChanges", "5"), ("mergeReleases", "false")]).unwrap();
+        let config = load(&[("dryRun", "false"), ("mergeReleases", "false")]).unwrap();
         assert!(!config.dry_run);
         assert!(!config.merge_releases);
-        assert_eq!(config.max_changes, 5);
     }
 
     #[test]
     fn rejects_bad_values_without_leaking_passwords() {
         for bad in [
             ("dryRun", "maybe"),
-            ("maxChanges", "-1"),
             ("localUrl", "127.0.0.1:4533"),
             ("cloudUrl", "https://user:secret@example.com"),
             ("cloudUrl", ""),

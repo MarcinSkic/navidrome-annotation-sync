@@ -1,11 +1,14 @@
 //! Client for one account on one Navidrome server. Reads go through the native API, because the Subsonic
 //! API does not tell when a rating was set; writes go through the Subsonic API.
 
-use std::collections::HashSet;
+use std::{cell::Cell, collections::HashSet};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
-use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+use time::{
+    OffsetDateTime,
+    format_description::well_known::{Rfc2822, Rfc3339},
+};
 
 use crate::sync::{Field, Item, Kind, Side, Stamped};
 
@@ -41,6 +44,7 @@ pub struct Client<'a> {
     token: String,
     subsonic_token: String,
     subsonic_salt: String,
+    clock: Cell<Option<i128>>,
 }
 
 #[derive(Deserialize)]
@@ -104,6 +108,7 @@ impl<'a> Client<'a> {
         // The parser's message could quote a token, so it is not passed on.
         let login: Login = serde_json::from_slice(&response.body)
             .map_err(|_| format!("{} server: unexpected login response", side.name()))?;
+        let clock = Cell::new(response_time(&response));
         Ok(Self {
             http,
             side,
@@ -112,7 +117,14 @@ impl<'a> Client<'a> {
             token: login.token,
             subsonic_token: login.subsonic_token,
             subsonic_salt: login.subsonic_salt,
+            clock,
         })
+    }
+
+    /// The server's time at its last answer to a read or the login, in nanoseconds since the Unix epoch.
+    /// `None` if it did not tell.
+    pub fn clock(&self) -> Option<i128> {
+        self.clock.get()
     }
 
     /// Reads all items of a kind, without the missing ones.
@@ -207,7 +219,7 @@ impl<'a> Client<'a> {
     }
 
     fn get(&self, kind: Kind, path: &str, what: &str) -> Result<Response, String> {
-        send(
+        let response = send(
             self.http,
             self.side,
             what,
@@ -218,7 +230,9 @@ impl<'a> Client<'a> {
                 body: String::new(),
                 timeout_ms: TIMEOUT_MS,
             },
-        )
+        )?;
+        self.clock.set(response_time(&response));
+        Ok(response)
     }
 
     fn error(&self, what: &str, problem: &str) -> String {
@@ -286,6 +300,15 @@ fn parse_time(text: Option<String>) -> Result<Option<i128>, String> {
     let time = OffsetDateTime::parse(&text, &Rfc3339).map_err(|_| format!("unexpected time {text:?}"))?;
     // Year 1 is Go's empty time.
     Ok((time.year() > 1).then(|| time.unix_timestamp_nanos()))
+}
+
+fn response_time(response: &Response) -> Option<i128> {
+    let (_, date) = response
+        .headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("Date"))?;
+    let time = OffsetDateTime::parse(date.trim(), &Rfc2822).ok()?;
+    Some(time.unix_timestamp_nanos())
 }
 
 fn encode(text: &str) -> String {
@@ -371,6 +394,19 @@ mod tests {
             assert!(parse_item(Kind::Song, song(extra.clone())).is_err(), "{extra}");
         }
         assert!(parse_item(Kind::Album, json!({ "id": "a" })).is_err());
+    }
+
+    #[test]
+    fn reads_the_servers_clock() {
+        let clock = |date: &str| {
+            response_time(&Response {
+                status: 200,
+                headers: vec![("date".into(), date.into())],
+                body: vec![],
+            })
+        };
+        assert_eq!(clock("Thu, 01 Jan 1970 00:01:00 GMT"), Some(60_000_000_000));
+        assert_eq!(clock("today"), None);
     }
 
     #[test]

@@ -14,6 +14,8 @@ const CLOUD: &str = "http://cloud";
 type Hook = Box<dyn Fn(&Fake, &Request)>;
 
 /// Items by (server, kind, id).
+const TODAY: &str = "Tue, 02 Jun 2026 00:00:00 GMT";
+
 #[derive(Default)]
 struct Fake {
     items: RefCell<BTreeMap<(&'static str, &'static str, String), Value>>,
@@ -24,6 +26,8 @@ struct Fake {
     hook: Option<Hook>,
     /// Overrides the total count.
     total: Option<&'static str>,
+    /// Overrides the cloud server's time.
+    cloud_date: Option<&'static str>,
 }
 
 impl Fake {
@@ -78,7 +82,12 @@ impl Http for Fake {
         }
         let server = if request.url.starts_with(LOCAL) { LOCAL } else { CLOUD };
         let path = &request.url[server.len()..];
-        let mut headers = Vec::new();
+        let date = if server == CLOUD {
+            self.cloud_date.unwrap_or(TODAY)
+        } else {
+            TODAY
+        };
+        let mut headers = vec![("Date".to_string(), date.to_string())];
         let body = if path == "/auth/login" {
             json!({ "token": "jwt", "subsonicToken": "t", "subsonicSalt": "s" })
         } else if let Some(endpoint) = path.strip_prefix("/rest/") {
@@ -149,7 +158,6 @@ fn config() -> Config {
         }],
         schedule: String::new(),
         dry_run: false,
-        max_changes: 200,
         merge_releases: true,
     }
 }
@@ -223,7 +231,7 @@ fn releases_follow_the_newest_change() {
 }
 
 #[test]
-fn dry_run_and_limit_write_nothing() {
+fn dry_run_writes_nothing() {
     let fake = servers();
     fake.set(LOCAL, "l1", "rating", json!(5));
     fake.set(LOCAL, "l2", "rating", json!(4));
@@ -241,20 +249,9 @@ fn dry_run_and_limit_write_nothing() {
             .iter()
             .any(|line| line.contains("no rating -> rating 5"))
     );
-    assert!(
-        fake.run(&Config {
-            max_changes: 1,
-            ..config()
-        })
-        .is_err()
-    );
     assert_eq!(fake.writes.get(), 0);
 
-    fake.run(&Config {
-        max_changes: 2,
-        ..config()
-    })
-    .unwrap();
+    fake.run(&config()).unwrap();
     assert_eq!(fake.writes.get(), 2);
 }
 
@@ -327,6 +324,64 @@ fn ratings_without_any_time_stop_the_run() {
             .contains("none of the ratings has a time")
     );
     assert_eq!(fake.writes.get(), 0);
+}
+
+#[test]
+fn many_changes_are_written_in_one_run() {
+    let fake = Fake::default();
+    for number in 0..450 {
+        fake.song(LOCAL, &format!("l{number}"), "", number);
+        fake.song(CLOUD, &format!("c{number}"), "", number);
+        fake.set(LOCAL, &format!("l{number}"), "rating", json!(4));
+    }
+    assert_eq!(
+        fake.run(&config()).unwrap(),
+        "450 changes written, 0 left for the next run"
+    );
+}
+
+#[test]
+fn different_clocks_stop_the_run() {
+    for (date, problem) in [
+        ("Tue, 02 Jun 2026 00:02:01 GMT", Some("121 seconds behind")),
+        ("Mon, 01 Jun 2026 23:00:00 GMT", Some("3600 seconds ahead of")),
+        ("Tue, 02 Jun 2026 00:01:59 GMT", None),
+    ] {
+        let mut fake = servers();
+        fake.set(LOCAL, "l1", "rating", json!(5));
+        fake.cloud_date = Some(date);
+        match (fake.run(&config()), problem) {
+            (Err(error), Some(problem)) => assert!(error.contains(problem), "{error}"),
+            (Ok(_), None) => {}
+            (result, _) => panic!("{date}: {result:?}"),
+        }
+        assert_eq!(fake.writes.get(), if problem.is_some() { 0 } else { 1 });
+    }
+}
+
+#[test]
+fn change_from_the_future_is_skipped_alone() {
+    let fake = servers();
+    fake.set(LOCAL, "l1", "rating", json!(5));
+    fake.set(LOCAL, "l2", "rating", json!(4));
+    fake.items.borrow_mut().get_mut(&(LOCAL, "song", "l1".into())).unwrap()["ratedAt"] = json!("2030-01-01T00:00:00Z");
+    assert_eq!(
+        fake.run(&config()).unwrap(),
+        "1 changes written, 0 left for the next run"
+    );
+    assert_eq!(fake.get(CLOUD, "c2", "rating"), 4);
+    assert!(fake.get(CLOUD, "c1", "rating").is_null());
+    assert!(
+        fake.log
+            .borrow()
+            .iter()
+            .any(|line| line.contains("changed in the future (2030-01-01T00:00:00Z)"))
+    );
+
+    // Changing it again gives it a normal time.
+    fake.set(LOCAL, "l1", "rating", json!(3));
+    fake.run(&config()).unwrap();
+    assert_eq!(fake.get(CLOUD, "c1", "rating"), 3);
 }
 
 #[test]
