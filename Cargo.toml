@@ -1,0 +1,29 @@
+[package]
+name = "navidrome-annotation-sync"
+version = "0.1.0"
+edition = "2024"
+description = "Two-way sync of ratings and favourites between two Navidrome servers; the newest change wins"
+license = "GPL-3.0-only"
+repository = "https://github.com/MarcinSkic/navidrome-annotation-sync"
+publish = false
+
+[lib]
+name = "plugin"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+time = { version = "0.3", features = ["parsing", "formatting"] }
+
+# Only the WebAssembly build talks to Navidrome's host functions; the tests run natively.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+extism-pdk = "1.2"
+# Pinned to the commit of Navidrome v0.66.0.
+nd-pdk = { git = "https://github.com/navidrome/navidrome.git", rev = "759695ae53a36c004b48eb7ba3ddc2b87765c092" }
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+codegen-units = 1
